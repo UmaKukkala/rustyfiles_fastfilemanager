@@ -1464,6 +1464,10 @@ pub struct Settings {
     pub dock_status_order: Vec<String>,
     /// Which of those buttons the user hid (the same keys); empty: all are shown.
     pub dock_status_hidden: Vec<String>,
+    /// Place the bottom dock's apps next to Start and search (issue 2004).
+    pub dock_apps_left: bool,
+    /// Full-width bottom bar with horizontal task buttons (`[icon] [title]`) following RustyFiles' theme.
+    pub dock_full_bar: bool,
     /// The left and the right island are as tall as the middle one (off: they are lower, as they always were). While the dock is thin
     /// under a maximised window all three are the thin height either way.
     pub dock_side_tall: bool,
@@ -1989,6 +1993,8 @@ impl Default for Settings {
             dock_own_notifications: true,
             dock_status_order: Vec::new(),
             dock_status_hidden: Vec::new(),
+            dock_apps_left: false,
+            dock_full_bar: false,
             dock_side_tall: false,
             dock_side_same: true,
             dock_side_size: 100,
@@ -3404,6 +3410,8 @@ mod dock_tests {
         // a settings file from before the dock has none of the keys: the same defaults
         let old = Settings::parse_lenient("theme = \"dark\"\n").unwrap();
         assert!(!old.dock_enabled && old.dock_reserve && old.dock_weather_city.is_empty());
+        assert!(!old.dock_apps_left);
+        assert!(!old.dock_full_bar);
     }
 
     #[test]
@@ -3463,11 +3471,13 @@ dock_own_notifications = 3
     fn the_dock_settings_round_trip() {
         use super::DockPosition;
         assert_eq!(Settings::default().dock_position, DockPosition::Bottom);
-        let s = Settings { dock_enabled: true, dock_reserve: false, dock_position: DockPosition::Right, dock_weather_city: "Erzincan".into(), ..Default::default() };
+        let s = Settings { dock_enabled: true, dock_reserve: false, dock_apps_left: true, dock_full_bar: true, dock_position: DockPosition::Right, dock_weather_city: "Erzincan".into(), ..Default::default() };
         let text = toml::to_string_pretty(&s).unwrap();
         let back = Settings::parse_lenient(&text).unwrap();
         assert!(back.dock_enabled);
         assert!(!back.dock_reserve);
+        assert!(back.dock_apps_left);
+        assert!(back.dock_full_bar);
         assert_eq!(back.dock_weather_city, "Erzincan");
         assert_eq!(back.dock_position, DockPosition::Right);
         assert_eq!(back.dock_position.edge(), rf_win::dock::layout::DockEdge::Right);

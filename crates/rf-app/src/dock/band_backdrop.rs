@@ -57,6 +57,9 @@ pub(super) struct MonInput {
     pub middle_win: Option<Rect>,
     pub right_win: Option<Rect>,
     pub radius_px: f32,
+    pub solid_theme: Option<(u32, u32)>,
+    /// Full-width bar mode: absorb all 3 islands' own pills into the unified bar regardless of backdrop style.
+    pub merge_all: bool,
     pub behind_hwnd: isize,
     pub middle_hwnd: isize,
 }
@@ -274,7 +277,10 @@ pub(super) fn start(cx: &mut App) {
 
 /// Starts, refreshes, or tears down the backdrop tasks when `dock_maximized_backdrop` or related dock settings change (issue 1065).
 pub(super) fn on_settings(cx: &mut App) {
-    let want_on = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_maximized_backdrop.is_on());
+    let want_on = cx.try_global::<crate::settings::Settings>().is_some_and(|s| {
+        s.dock_maximized_backdrop.is_on()
+            || (s.dock_full_bar && s.dock_position == crate::settings::DockPosition::Bottom)
+    });
     match lifecycle_action(want_on, cx.has_global::<BackdropHost>()) {
         LifecycleAction::Start => start_running(cx),
         LifecycleAction::Refresh => {
@@ -484,6 +490,9 @@ pub(super) fn refresh(cx: &mut App) {
                     } else {
                         handover = (pl.clip_rect == Some([0.0; 4]), pm.clip_rect == Some([0.0; 4]), pr.clip_rect == Some([0.0; 4]));
                     }
+                    if inp.merge_all {
+                        tone_locks = [Some(inp.dark); 3];
+                    }
 
                     specs.push(Spec {
                         mon: m.mon.0,
@@ -496,6 +505,7 @@ pub(super) fn refresh(cx: &mut App) {
                         radius_px,
                         rim_edges,
                         alpha: 1.0,
+                        solid_theme: inp.solid_theme,
                         behind_hwnd: inp.behind_hwnd,
                     });
                 }
@@ -506,7 +516,16 @@ pub(super) fn refresh(cx: &mut App) {
                     let (bar_ltrb, radius_px) = morph_rect(start_rect, win_rect, inp.radius_px, 0.0, m.progress);
                     let shape = to_local_shape(bar_ltrb, win_rect);
                     let alpha = smooth_alpha(m.progress, 0.28);
-                    if inp.use_glass {
+                    if inp.merge_all {
+                        if inp.use_glass {
+                            l_fx.clip_rect = Some([0.0; 4]);
+                            m_fx.clip_rect = Some([0.0; 4]);
+                            r_fx.clip_rect = Some([0.0; 4]);
+                        } else {
+                            handover = (true, true, true);
+                        }
+                        tone_locks = [Some(inp.dark); 3];
+                    } else if inp.use_glass {
                         let (lw, mw, rw) = blur_under_weights(bar_ltrb, alpha, inp.left_glass, inp.right_glass, inp.edge);
                         let dark_f = if inp.dark { 1.0 } else { 0.0 };
                         if lw > 0.0 {
@@ -538,6 +557,7 @@ pub(super) fn refresh(cx: &mut App) {
                         radius_px,
                         rim_edges: [0.0; 4],
                         alpha,
+                        solid_theme: inp.solid_theme,
                         behind_hwnd: inp.behind_hwnd,
                     });
                 }
@@ -548,6 +568,15 @@ pub(super) fn refresh(cx: &mut App) {
                     let (bar_ltrb, radius_px) = morph_rect(start_rect, win_rect, inp.radius_px, 0.0, m.progress);
                     let shape = to_local_shape(bar_ltrb, win_rect);
                     let alpha = smooth_alpha(m.progress, 0.35);
+                    if inp.merge_all {
+                        if inp.use_glass {
+                            l_fx.clip_rect = Some([0.0; 4]);
+                            m_fx.clip_rect = Some([0.0; 4]);
+                            r_fx.clip_rect = Some([0.0; 4]);
+                        }
+                        handover = (true, true, true);
+                        tone_locks = [Some(inp.dark); 3];
+                    }
                     specs.push(Spec {
                         mon: m.mon.0,
                         rect: win_rect,
@@ -559,6 +588,7 @@ pub(super) fn refresh(cx: &mut App) {
                         radius_px,
                         rim_edges: [0.0; 4],
                         alpha,
+                        solid_theme: inp.solid_theme,
                         behind_hwnd: inp.behind_hwnd,
                     });
                 }
@@ -773,6 +803,8 @@ mod tests {
             middle_win: Some(Rect::new(900, 1388, 1660, 1436)),
             right_win: None,
             radius_px: 14.0,
+            solid_theme: None,
+            merge_all: false,
             behind_hwnd: 100,
             middle_hwnd: 200,
         }

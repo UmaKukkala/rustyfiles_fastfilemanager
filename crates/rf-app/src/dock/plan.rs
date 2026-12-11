@@ -238,6 +238,27 @@ pub fn rest_layout(slots: &[Slot], width: f32) -> Vec<(f32, f32)> {
     magnify::fit(slots, &vec![ICON_REST; icons], width)
 }
 
+/// Full-width bar horizontal task button dimensions (logical px / dock units).
+pub const TASK_BTN_H: f32 = 38.0;
+pub const TASK_PIN_W: f32 = 40.0;
+pub const TASK_RUN_W: f32 = 168.0;
+/// Minimum button width to show icon + title; narrower buttons collapse to icon-only.
+pub const TASK_TITLE_MIN_W: f32 = 88.0;
+pub const TASK_ICON: f32 = 20.0;
+pub const TASK_PIN_ICON: f32 = 24.0;
+
+/// Full-width bar rest layout: pinned-only apps & places get compact `TASK_PIN_W` buttons, running apps get horizontal
+/// `TASK_RUN_W` `[icon | title]` buttons, and `magnify::fit` shrinks them proportionally when the bar is crowded.
+pub fn full_bar_rest_layout(slots: &[Slot], running_per_slot: &[bool], width: f32) -> Vec<(f32, f32)> {
+    let icon_sizes: Vec<f32> = slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| **s == Slot::Icon)
+        .map(|(ix, _)| if running_per_slot.get(ix).copied().unwrap_or(false) { TASK_RUN_W } else { TASK_PIN_W })
+        .collect();
+    magnify::fit(slots, &icon_sizes, width)
+}
+
 /// One picture of the middle island, in LOGICAL px in the window's own coordinates (the window is bigger than the glass: `margins`
 /// are the distances from its edges to the glass at rest, left, top, right, bottom).
 #[derive(Clone, Debug, PartialEq)]
@@ -409,6 +430,22 @@ pub fn initial(name: &str) -> String {
 mod tests {
     use super::*;
     use rf_win::dock::hover::slot_spans;
+
+    #[test]
+    fn full_bar_rest_layout_sizes_pinned_compact_and_running_wide() {
+        let slots = [Slot::Icon, Slot::Icon, Slot::Separator, Slot::Icon];
+        let running = [false, true, false, false];
+        let spans = full_bar_rest_layout(&slots, &running, 800.0);
+        assert_eq!(spans.len(), 4);
+        assert!((spans[0].1 - TASK_PIN_W).abs() < 0.01);
+        assert!((spans[1].1 - TASK_RUN_W).abs() < 0.01);
+        assert!((spans[2].1 - SEPARATOR_WIDTH).abs() < 0.01);
+        assert!((spans[3].1 - TASK_PIN_W).abs() < 0.01);
+        // Crowded bar shrinks proportionally without overflowing
+        let tight = full_bar_rest_layout(&slots, &running, 160.0);
+        let last = tight.last().unwrap();
+        assert!(last.0 + last.1 <= 160.0 + 0.01);
+    }
 
     #[test]
     fn an_icon_sliding_by_parts_of_a_pixel_keeps_its_side_and_a_growing_one_never_shrinks() {
