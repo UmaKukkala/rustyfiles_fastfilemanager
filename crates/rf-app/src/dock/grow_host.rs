@@ -121,6 +121,9 @@ pub struct Cfg {
 /// island's panels grow out of the right island (the whole row stays) when the setting is on. The panels exist only while their own setting is on, so nothing else is
 /// asked here.
 pub fn config(id: PanelId, kind: Kind, cx: &App) -> Option<Cfg> {
+    if host::full_bar_on(cx) || super::look::plain() {
+        return None;
+    }
     let s = cx.try_global::<Settings>()?;
     stays_for(id, kind, s.dock_start_grow, s.dock_own_start).map(|stays| Cfg { kind, stays })
 }

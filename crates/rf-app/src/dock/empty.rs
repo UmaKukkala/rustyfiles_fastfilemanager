@@ -141,6 +141,21 @@ pub fn middle_icon_boxes<'a>(
         .map(move |(ix, (_, &(x, w)))| IconBox { ix, icon: [x, bottom - w, w, w], mark: [x, bottom, w, mark_drop] })
 }
 
+/// Hit-test boxes for full-width bar horizontal task buttons (each button is `w × TASK_BTN_H` centered in `FULL_BAR_HEIGHT`).
+pub fn full_bar_icon_boxes<'a>(
+    slots: &'a [rf_win::dock::hover::Slot],
+    pic: &'a plan::DockPicture,
+    margin_top: f32,
+) -> impl Iterator<Item = IconBox> + 'a {
+    let y = margin_top + (rf_win::dock::layout::FULL_BAR_HEIGHT - plan::TASK_BTN_H) / 2.0;
+    slots
+        .iter()
+        .zip(&pic.items)
+        .enumerate()
+        .filter(|(_, (s, _))| **s == rf_win::dock::hover::Slot::Icon)
+        .map(move |(ix, (_, &(x, w)))| IconBox { ix, icon: [x, y, w, plan::TASK_BTN_H], mark: [x, y + plan::TASK_BTN_H, w, 0.0] })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

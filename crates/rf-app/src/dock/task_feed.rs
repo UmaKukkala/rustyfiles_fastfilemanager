@@ -60,7 +60,7 @@ pub fn subscribe(tx: UnboundedSender<()>) {
 
 /// Called on the watch's background thread, at most once a frame.
 fn on_change(changes: Changes) {
-    if !(changes.list || changes.active) {
+    if !(changes.list || changes.active || (changes.titles && super::look::full_bar_theme())) {
         return;
     }
     EVENTS.fetch_add(1, Ordering::SeqCst);

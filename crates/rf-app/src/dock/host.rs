@@ -100,6 +100,10 @@ pub struct Prefs {
     pub apps_where: crate::settings::DockAppsWhere,
     /// The pinned apps that are not running in the left island (the middle islands sort their items again).
     pub pins_left: bool,
+    /// The bottom dock's apps beside Start and search instead of centred (issue 2004).
+    pub apps_left: bool,
+    /// One full-width bottom bar with task buttons in the app's theme (bottom edge only, see [`Prefs::is_full_bar`]).
+    pub full_bar: bool,
     /// The side islands are as tall as the middle one.
     pub side_tall: bool,
     /// When true, side islands follow `size`; when false, they use `side_size`.
@@ -116,12 +120,17 @@ pub struct Prefs {
     pub autohide: bool,
     /// The islands on a solid fill, without glass.
     pub opaque: bool,
+    /// Full-width bar uses a solid themed surface (`ThemePref::Black`, `BackdropPref::Solid`, or `DockMaximizedBackdrop::Solid`).
+    pub theme_solid: bool,
+    /// Full-width bar popups omit HyperGlass refraction (`BackdropPref != Glass`).
+    pub popup_no_glass: bool,
     /// The islands' corner radius (logical px).
     pub radius: u8,
 }
 
 impl Prefs {
     pub fn of(s: &Settings) -> Prefs {
+        let fb = s.dock_full_bar && s.dock_position == crate::settings::DockPosition::Bottom;
         Prefs {
             reserve: s.dock_reserve,
             maximized_backdrop: s.dock_maximized_backdrop,
@@ -133,6 +142,8 @@ impl Prefs {
             all_monitors: s.dock_all_monitors,
             apps_where: s.dock_apps_where,
             pins_left: s.dock_pins_left,
+            apps_left: s.dock_apps_left,
+            full_bar: s.dock_full_bar,
             side_tall: s.dock_side_tall,
             side_same: s.dock_side_same,
             side_size: s.dock_side_size,
@@ -141,8 +152,21 @@ impl Prefs {
             start_main_only: s.dock_start_main_only,
             autohide: s.dock_autohide,
             opaque: s.dock_opaque || s.dock_performance,
+            theme_solid: fb
+                && (s.theme == crate::settings::ThemePref::Black
+                    || s.backdrop == crate::settings::BackdropPref::Solid
+                    || s.dock_maximized_backdrop == crate::settings::DockMaximizedBackdrop::Solid),
+            popup_no_glass: fb && s.backdrop != crate::settings::BackdropPref::Glass,
             radius: s.dock_corner_radius,
         }
+    }
+
+    pub fn is_full_bar(&self) -> bool {
+        self.full_bar && self.position == DockEdge::Bottom
+    }
+
+    pub fn effective_plain(&self) -> bool {
+        self.opaque || self.theme_solid
     }
 
     /// Whether the dock keeps windows from going under it: never while it hides itself (it comes up over them).
@@ -162,7 +186,7 @@ pub struct Changes {
     pub monitors: bool,
     /// Which dock shows which app.
     pub apps: bool,
-    /// The side islands' height.
+    /// Island geometry (including bottom app alignment).
     pub side: bool,
     /// The side islands' independent scale.
     pub side_size: bool,
@@ -176,18 +200,18 @@ pub struct Changes {
 
 pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
     Changes {
-        reserve: old.reserve != new.reserve || old.position != new.position,
+        reserve: old.reserve != new.reserve || old.position != new.position || old.full_bar != new.full_bar,
         city: old.city != new.city || old.location != new.location,
         size: old.size != new.size || old.position != new.position,
         monitors: old.all_monitors != new.all_monitors,
         apps: old.apps_where != new.apps_where || old.pins_left != new.pins_left,
         // (a new corner radius: the islands' windows take new regions and their glass new corners, as when their height changes)
-        side: old.side_tall != new.side_tall || old.radius != new.radius || old.position != new.position,
+        side: old.apps_left != new.apps_left || old.full_bar != new.full_bar || old.side_tall != new.side_tall || old.radius != new.radius || old.position != new.position,
         side_size: old.side_same != new.side_same || old.side_size != new.side_size,
         status: old.status != new.status || old.position != new.position,
         search: old.search != new.search || old.start_main_only != new.start_main_only || old.position != new.position,
         autohide: old.autohide != new.autohide,
-        opaque: old.opaque != new.opaque,
+        opaque: old.effective_plain() != new.effective_plain(),
     }
 }
 
@@ -410,7 +434,7 @@ impl Host {
         let (mon, area) = self.area_of(dock)?;
         let size = fitted_factor(self.prefs.size, &mon, self.prefs.position);
         let side_size = fitted_side_factor(&self.prefs, &mon);
-        Some(geo_for(&mon, area, dock.widths, size, side_size, self.prefs.side_tall, self.prefs.position))
+        Some(geo_for(&mon, area, dock.widths, size, side_size, &self.prefs))
     }
 
     /// The scale and the size factor a dock is drawn at.
@@ -455,12 +479,16 @@ impl Host {
 /// length of the layout is a number of dock units, so the layout is given the unit (the monitor's scale times the size) where it used
 /// to be given the monitor's scale: the one place the size enters.
 /// `side_size`: the independent size factor for the left and right islands (equal to `size` when `dock_side_same` is on).
-/// `side_tall`: the side islands are as tall as the middle one (the setting); the layout then gives them at least that height at rest.
-fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, size: f32, side_size: f32, side_tall: bool, edge: DockEdge) -> Geo {
+fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, size: f32, side_size: f32, prefs: &Prefs) -> Geo {
+    let edge = prefs.position;
     let scale = mon.scale();
     let unit = rf_win::dock::size::unit(scale, size);
     let side_unit = rf_win::dock::size::unit(scale, side_size);
-    let islands = layout::islands_sized_on_edge(area, unit, side_unit, widths, side_tall || edge == DockEdge::Right, edge);
+    let islands = if prefs.full_bar && edge == DockEdge::Bottom {
+        layout::islands_full_bar(area, unit, side_unit, widths)
+    } else {
+        layout::islands_sized_on_edge(area, unit, side_unit, widths, prefs.side_tall || edge == DockEdge::Right, edge, prefs.apps_left)
+    };
     Geo {
         scale,
         unit,
@@ -1041,24 +1069,47 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     super::band_backdrop::refresh(cx);
 }
 
+/// Whether the dock is currently running in full-width bar mode (bottom edge only).
+pub fn full_bar_on(cx: &App) -> bool {
+    cx.try_global::<Host>().is_some_and(|h| h.prefs.full_bar && h.prefs.position == DockEdge::Bottom)
+}
+
 /// Per-monitor inputs for the maximised-dock backdrop animator (`band_backdrop.rs`).
 /// Returns `None` when the host is missing or the backdrop setting is `Off` so `refresh` can retract cleanly (issue 1065).
 pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonInput>> {
     let host = cx.try_global::<Host>()?;
-    let style = match host.prefs.maximized_backdrop {
-        crate::settings::DockMaximizedBackdrop::Off => return None,
-        crate::settings::DockMaximizedBackdrop::MergeBar => rf_win::dock::band_backdrop::Style::MergeBar,
-        crate::settings::DockMaximizedBackdrop::Blur => rf_win::dock::band_backdrop::Style::Blur,
-        crate::settings::DockMaximizedBackdrop::Solid => rf_win::dock::band_backdrop::Style::Solid,
-    };
-    let always = host.prefs.backdrop_always;
-    let read_pending = !always && super::thin::is_read_pending(cx);
-    let dark = cx.try_global::<Env>().is_none_or(|e| e.dark);
     let edge = host.prefs.position;
+    let full_bar = host.prefs.is_full_bar();
+    let plain = host.prefs.effective_plain();
+    let style = if full_bar {
+        if plain {
+            rf_win::dock::band_backdrop::Style::Solid
+        } else {
+            match host.prefs.maximized_backdrop {
+                crate::settings::DockMaximizedBackdrop::Blur => rf_win::dock::band_backdrop::Style::Blur,
+                crate::settings::DockMaximizedBackdrop::Solid => rf_win::dock::band_backdrop::Style::Solid,
+                crate::settings::DockMaximizedBackdrop::Off if host.prefs.popup_no_glass => rf_win::dock::band_backdrop::Style::Blur,
+                crate::settings::DockMaximizedBackdrop::Off | crate::settings::DockMaximizedBackdrop::MergeBar => rf_win::dock::band_backdrop::Style::MergeBar,
+            }
+        }
+    } else {
+        match host.prefs.maximized_backdrop {
+            crate::settings::DockMaximizedBackdrop::Off => return None,
+            crate::settings::DockMaximizedBackdrop::MergeBar => rf_win::dock::band_backdrop::Style::MergeBar,
+            crate::settings::DockMaximizedBackdrop::Blur => rf_win::dock::band_backdrop::Style::Blur,
+            crate::settings::DockMaximizedBackdrop::Solid => rf_win::dock::band_backdrop::Style::Solid,
+        }
+    };
+    let always = full_bar || host.prefs.backdrop_always;
+    let read_pending = !always && super::thin::is_read_pending(cx);
+    let sys_dark = cx.try_global::<Env>().is_none_or(|e| e.dark);
+    let app_pal = full_bar.then(|| super::look::app_theme(sys_dark));
+    let dark = app_pal.as_ref().map_or(sys_dark, |p| p.dark);
+    let solid_theme = app_pal.as_ref().map(super::look::solid_bar_rgb);
     let glass_avail = crate::settings::glass_available();
     let use_glass = match style {
-        rf_win::dock::band_backdrop::Style::MergeBar => !host.prefs.opaque && glass_avail,
-        rf_win::dock::band_backdrop::Style::Blur => glass_avail,
+        rf_win::dock::band_backdrop::Style::MergeBar => !plain && glass_avail,
+        rf_win::dock::band_backdrop::Style::Blur => !plain && glass_avail,
         rf_win::dock::band_backdrop::Style::Solid => false,
     };
     let mons = host.docks
@@ -1070,10 +1121,19 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
             let (mon, area) = host.area_of(d).unwrap_or((d.monitor, d.monitor.rect));
             let (scale, size) = host.scale_size_of(d)?;
             let unit = rf_win::dock::size::unit(scale, size);
-            let fallback = rf_win::dock::thin::reserved_thickness(unit, super::thin::band_is_thin_on(d.id, cx));
-            let band = rf_win::dock::band_backdrop::band_rect(area, mon.work, edge, fallback);
+            let fallback = if full_bar {
+                layout::px(layout::FULL_BAR_HEIGHT, unit)
+            } else {
+                rf_win::dock::thin::reserved_thickness(unit, super::thin::band_is_thin_on(d.id, cx))
+            };
+            let band = if full_bar {
+                let h = d.geo.map_or(fallback, |g| g.glass(Kind::Middle).height()).max(1);
+                Rect::new(area.left, area.bottom - h, area.right, area.bottom)
+            } else {
+                rf_win::dock::band_backdrop::band_rect(area, mon.work, edge, fallback)
+            };
             let maximized = !always && super::thin::is_maximized_on(d.id, cx);
-            let wanted = rf_win::dock::band_backdrop::wanted(host.prefs.reserve, host.prefs.autohide, d.fullscreen, d.tucked, maximized, always);
+            let wanted = rf_win::dock::band_backdrop::wanted(host.prefs.reserve || full_bar, host.prefs.autohide && !full_bar, d.fullscreen, d.tucked, maximized, always);
             let rest_side = |kind: Kind| {
                 let g = d.geo?.glass(kind);
                 Some(layout::edge_axes(lowered_rect(layout::edge_axes(g, edge), d.side_drop), edge))
@@ -1095,7 +1155,7 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
             let middle_win = d.geo.map(|g| g.placement(Kind::Middle).window);
             let right_win = d.geo.map(|g| g.placement(Kind::Right).window);
             let radius_px = super::backdrop::radius_px(unit);
-            let effective_dark = if use_glass && style == rf_win::dock::band_backdrop::Style::MergeBar {
+            let effective_dark = if !full_bar && use_glass && style == rf_win::dock::band_backdrop::Style::MergeBar {
                 d.placed_of(Kind::Middle).map_or(dark, |p| p.glass.borrow().dark())
             } else {
                 dark
@@ -1118,6 +1178,8 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
                 middle_win,
                 right_win,
                 radius_px,
+                solid_theme,
+                merge_all: full_bar,
                 behind_hwnd,
                 middle_hwnd,
             })
@@ -1338,7 +1400,12 @@ pub(super) fn apply_secondary_bands(cx: &mut App) {
                     let (scale, size) = host.scale_size_of(d)?;
                     let unit = rf_win::dock::size::unit(scale, size);
                     let side_unit = host.scale_side_size_of(d).map_or(unit, |(s, z)| rf_win::dock::size::unit(s, z));
-                    Some((name, band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, super::thin::band_is_thin_on(d.id, cx))))
+                    let thickness = if host.prefs.full_bar && host.prefs.position == DockEdge::Bottom {
+                        layout::px(layout::FULL_BAR_HEIGHT, unit).max(layout::px(layout::SIDE_HEIGHT, side_unit))
+                    } else {
+                        band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, super::thin::band_is_thin_on(d.id, cx))
+                    };
+                    Some((name, thickness))
                 })
                 .collect()
         }
@@ -1380,7 +1447,11 @@ fn apply_home_reserve(cx: &mut App) {
             )
         });
         // (the thin band while the thin dock's setting is on, whatever the windows do: see thin.rs)
-        let thickness = band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, super::thin::band_is_thin(cx));
+        let thickness = if host.prefs.full_bar && host.prefs.position == DockEdge::Bottom {
+            layout::px(layout::FULL_BAR_HEIGHT, unit).max(layout::px(layout::SIDE_HEIGHT, side_unit))
+        } else {
+            band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, super::thin::band_is_thin(cx))
+        };
         system.reserve_on(Some(thickness), host.prefs.position);
         Some(thickness)
     } else {
@@ -2028,7 +2099,7 @@ fn wake_glass_poll(cx: &mut App) {
 /// engine and attaching it again restyle the window, and inside an update of the app GPUI could not take the messages that brings).
 fn apply_opaque(cx: &mut App) {
     let Some(host) = cx.try_global::<Host>() else { return };
-    let on = host.prefs.opaque;
+    let on = host.prefs.effective_plain();
     super::look::set_plain(on);
     let glasses: Vec<Rc<RefCell<IslandGlass>>> = host.docks.iter().flat_map(|d| d.placed.iter().map(|p| p.glass.clone())).collect();
     cx.spawn(async move |cx| {
@@ -2230,9 +2301,21 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     let Some(host) = host_mut(cx) else { return };
     host.settings_stamp = stamp;
     let ch = changes(&host.prefs, &new);
+    let popup_changed = host.prefs.popup_no_glass != new.popup_no_glass;
+    // (the full-width bar paints with the app's theme, which no island watches: it is drawn again when the bar is or was on)
+    let repaint = host.prefs.is_full_bar() || new.is_full_bar();
     rf_win::dock::layout::set_radius(new.radius as f32);
+    super::look::set_full_bar_theme(new.is_full_bar());
+    super::look::set_popup_no_glass(new.popup_no_glass);
     host.prefs = new.clone();
     let left = host.home().left.clone();
+    if ch.opaque || ch.side || popup_changed {
+        let cause = rf_win::dock::panel::CloseCause::LayoutChanged;
+        super::panel::close(cause, cx);
+        super::hover_preview::panel_opening(cx);
+        super::app_menu::close(cause, cx);
+        super::island_menu::close(cause, cx);
+    }
     if ch.size {
         // A size from the file: everything at once (what a drag does step by step and at its end).
         perform(size_live::FROM_FILE, cx);
@@ -2329,6 +2412,9 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     super::gaps::on_settings(cx);
     super::bin_feed::on_settings(cx);
     super::band_backdrop::on_settings(cx);
+    if repaint {
+        cx.refresh_windows();
+    }
 }
 
 /// Does the pieces of work a [`Redo`] lists, in the order `Redo::steps` gives them (so what the dock does while a slider is dragged,
@@ -2489,7 +2575,9 @@ fn open_island<V: Render + 'static>(
 pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     let prefs = Prefs::of(cx.global::<Settings>());
     // (before the islands are made: each glass takes the switch when it is made)
-    super::look::set_plain(prefs.opaque);
+    super::look::set_full_bar_theme(prefs.is_full_bar());
+    super::look::set_popup_no_glass(prefs.popup_no_glass);
+    super::look::set_plain(prefs.effective_plain());
     super::backdrop::set_adaptive(cx.global::<Settings>().dock_adaptive_tone);
     // the published calendar's events (`cal_feed.rs`): the cached copy at once, the network in the background
     super::cal_feed::sync(&cx.global::<Settings>().dock_calendar_url);
@@ -2522,7 +2610,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
 
     let lines = rf_win::dock::clock::system_lines(super::right::clock_seconds_on(cx));
     let widths = Widths { left: plan::left_width(None), middle: plan::middle_width_at_rest(2, 0), right: plan::right_width(&lines) };
-    let geo = geo_for(&monitor, area, widths, size, side_size, prefs.side_tall, prefs.position);
+    let geo = geo_for(&monitor, area, widths, size, side_size, &prefs);
 
     let mut home = Dock {
         id: MonId::HOME,
@@ -2840,7 +2928,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, radius: 24 }
+        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, full_bar: false, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, theme_solid: false, popup_no_glass: false, radius: 24 }
     }
 
     #[test]
@@ -2956,6 +3044,9 @@ mod tests {
     #[test]
     fn the_side_islands_height_and_the_right_islands_buttons_are_changes_the_running_dock_acts_on() {
         let base = prefs(true, "Ankara");
+        assert!(changes(&base, &Prefs { apps_left: true, ..base.clone() }).side);
+        let fb = changes(&base, &Prefs { full_bar: true, ..base.clone() });
+        assert!(fb.side && fb.reserve);
         let tall = Prefs { side_tall: true, ..base.clone() };
         assert_eq!(changes(&base, &tall), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: true, side_size: false, status: false, search: false, autohide: false, opaque: false });
         let bigger_sides = Prefs { side_size: 125, ..base.clone() };

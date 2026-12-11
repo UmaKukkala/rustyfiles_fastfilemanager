@@ -139,6 +139,12 @@ pub struct Keys {
     pub own_notifications: bool,
     /// The right island's own buttons: their order and which are hidden. The island draws them from the settings it holds.
     pub status: [Vec<String>; 2],
+    /// The bottom dock's apps beside Start and search (issue 2004), and the full-width bar: the running dock lays its islands out again.
+    pub apps_left: bool,
+    pub full_bar: bool,
+    /// The app's theme, theme folder, accent and material, only while the full-width bar is on: the bar takes its colours from them,
+    /// and the floating dock does not, so a theme change need not make it read the file again.
+    pub app_theme: Option<(crate::settings::ThemePref, String, String, crate::settings::BackdropPref)>,
     /// The side islands are as tall as the middle one: the running dock lays its islands out again.
     pub side_tall: bool,
     pub side_same: bool,
@@ -207,6 +213,10 @@ impl Keys {
             own_calendar: s.dock_own_calendar,
             own_notifications: s.dock_own_notifications,
             status: [s.dock_status_order.clone(), s.dock_status_hidden.clone()],
+            apps_left: s.dock_apps_left,
+            full_bar: s.dock_full_bar,
+            app_theme: (s.dock_full_bar && s.dock_position == crate::settings::DockPosition::Bottom)
+                .then(|| (s.theme, s.theme_folder.clone(), s.accent_color.clone(), s.backdrop)),
             side_tall: s.dock_side_tall,
             side_same: s.dock_side_same,
             side_size: s.dock_side_size,
@@ -478,7 +488,7 @@ mod tests {
     }
 
     fn keys(reserve: bool, city: &str) -> Keys {
-        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, own_control_centre: true, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, side_same: true, side_size: 100, tray_compact: false, tray_two_rows: false, show_desktop: false, clock_seconds: false, battery_level: false, labels: false, pins_left: false, hover_previews: true, app_menu: true, gap_menu: false, thin_when_maximized: true, compact_when_thin: false, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, start_recommended: true, start_grow: true, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, false, String::new()), shell: [false; 5], corner_radius: 24, preview_size: 100, desktop_live_wallpaper: false }
+        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, own_control_centre: true, own_calendar: true, own_notifications: true, status: Default::default(), apps_left: false, full_bar: false, app_theme: None, side_tall: false, side_same: true, side_size: 100, tray_compact: false, tray_two_rows: false, show_desktop: false, clock_seconds: false, battery_level: false, labels: false, pins_left: false, hover_previews: true, app_menu: true, gap_menu: false, thin_when_maximized: true, compact_when_thin: false, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, start_recommended: true, start_grow: true, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, false, String::new()), shell: [false; 5], corner_radius: 24, preview_size: 100, desktop_live_wallpaper: false }
     }
 
     #[test]
@@ -528,6 +538,8 @@ mod tests {
             // the right island's own buttons (their order, a hidden one) and the side islands' height
             Settings { dock_status_order: vec!["volume".into(), "network".into()], ..base.clone() },
             Settings { dock_status_hidden: vec!["security".into()], ..base.clone() },
+            Settings { dock_apps_left: true, ..base.clone() },
+            Settings { dock_full_bar: true, ..base.clone() },
             Settings { dock_side_tall: true, ..base.clone() },
             Settings { dock_side_same: false, ..base.clone() },
             Settings { dock_side_size: 125, ..base.clone() },
@@ -540,8 +552,24 @@ mod tests {
             assert!(needs_reload(&mut told, Keys::of(&change)), "{:?}", Keys::of(&change));
         }
         // the surface wash is the app's own business: the dock has none
-        let mut told = Some(k);
-        assert!(!needs_reload(&mut told, Keys::of(&Settings { hg_surface: 99, ..base })));
+        let mut told = Some(k.clone());
+        assert!(!needs_reload(&mut told, Keys::of(&Settings { hg_surface: 99, ..base.clone() })));
+        // the app's theme reaches the dock only while the full-width bar draws with it
+        let themed = |s: Settings| [
+            Settings { theme: crate::settings::ThemePref::Dark, ..s.clone() },
+            Settings { theme_folder: "custom".into(), ..s.clone() },
+            Settings { accent_color: "#0078D4".into(), ..s.clone() },
+            Settings { backdrop: crate::settings::BackdropPref::Solid, ..s },
+        ];
+        for change in themed(base.clone()) {
+            let mut told = Some(k.clone());
+            assert!(!needs_reload(&mut told, Keys::of(&change)), "{:?}", Keys::of(&change));
+        }
+        let bar = Settings { dock_full_bar: true, ..base };
+        for change in themed(bar.clone()) {
+            let mut told = Some(Keys::of(&bar));
+            assert!(needs_reload(&mut told, Keys::of(&change)), "{:?}", Keys::of(&change));
+        }
     }
 
     /// The five parts follow the ONE switch and their own values: a change in what runs must reach the running dock at once, and a
